@@ -216,7 +216,7 @@ class ksefClient:
                 raise ValueError(f"Unsupported HTTP method: {method}")
 
             self.logger.info(f"KSeF Response: {response.status_code}")
-            self.logger.debug(f"KSeF Response body: {response.text[:2000] if response.text else 'EMPTY'}")
+            self.logger.debug(f"KSeF Response body: {response.text[:20000] if response.text else 'EMPTY'}")
 
             content_type = response.headers.get('Content-Type', '')
 
@@ -234,9 +234,9 @@ class ksefClient:
                         elif 'message' in error_data:
                             error_msg = error_data['message']
                     else:
-                        error_data = {'raw': response.text[:500], 'content_type': content_type}
+                        error_data = {'raw': response.text[:5000], 'content_type': content_type}
                 except json.JSONDecodeError:
-                    error_data = {'raw': response.text[:500], 'content_type': content_type}
+                    error_data = {'raw': response.text[:5000], 'content_type': content_type}
 
                 raise ksefError.ksefError(
                     message=error_msg,
@@ -485,6 +485,9 @@ class ksefClient:
             Base64-encoded encrypted token
         """
         token_with_timestamp = f"{token}|{timestamp_ms}"
+        
+        self.logger.info(f"Token with timestamp: {token_with_timestamp} (Length: {len(token_with_timestamp)})")
+        self.logger.info(f"Token with timestamp (UTF-8): {token_with_timestamp.encode('utf-8')} (Length: {len(token_with_timestamp.encode('utf-8'))})")
 
         public_key_pem = self.get_public_key()
 
@@ -497,6 +500,10 @@ class ksefClient:
         except Exception as e:
             raise ksefError.ksefError(f"Failed to load public key: {e}")
 
+        self.logger.info(f"Public key type: {type(public_key)}")
+        self.logger.info(f"Public key: {public_key}")
+        self.logger.info(f"Public key (PEM): {public_key_pem}")
+        
         encrypted = public_key.encrypt(
             token_with_timestamp.encode('utf-8'),
             OAEP(
@@ -505,8 +512,14 @@ class ksefClient:
                 label=None
             )
         )
-
-        return base64.b64encode(encrypted).decode('utf-8')
+        
+        encrypt_token = base64.b64encode(encrypted)
+        encrypt_token_utf8 = encrypt_token.decode('utf-8')
+        
+        self.logger.info(f"Encrypted token (BASE64): {encrypt_token} (Length: {len(encrypt_token)})")
+        self.logger.info(f"Encrypted token (BASE64 + UTF-8): {encrypt_token_utf8} (Length: {len(encrypt_token_utf8)})")
+        
+        return encrypt_token_utf8
 
     def init_session_token(self, nip: str) -> dict:
         """
@@ -754,6 +767,8 @@ class ksefClient:
             subject_type: Subject type:
                 - 'Subject1': issued invoices (sales)
                 - 'Subject2': received invoices (purchases)
+                - 'Subject3': invoices issued by another company
+                - 'SubjectAuthorized': invoices issued by authorised company
             date_from: Start date
             date_to: End date
             date_type: Date type ('Issue' or 'Invoicing')
@@ -812,6 +827,143 @@ class ksefClient:
         if response.status_code >= 400:
             raise ksefError.ksefError(
                 message=f"Error downloading invoice XML: {response.status_code}",
+                status_code=response.status_code
+            )
+
+        return response.content
+
+    def query_upo_session_history(
+        self,
+        page_size: int = 200,
+        session_type: str = 'Online',
+        date_from: datetime.date = None,
+        date_to: datetime.date = None,
+        statuses: str = 'Succeeded',
+    ) -> dict:
+        """
+        Search sessions history in KSeF.
+
+        Args:
+            page_size: Results per page (max 1000)
+            session_type: Session type ('Online' or 'Batch')
+            date_from: Start date session was created (default: 1 year ago before today => today - 365 days)
+            date_to: End date session was closed (default: today)
+            statuses: Statuses session can have ('InProgress', 'Succeeded', 'Failed', 'Cancelled')
+
+        Returns:
+            dict with session history
+        """
+        if not self.access_token:
+            raise ksefError.ksefError("No active session")
+
+        if date_to is None:
+            date_to = datetime.date.today()
+        if date_from is None:
+            date_from = date_to - datetime.timedelta(days=365)
+
+        query_params = f"?pageSize={min(page_size, 1000)}&sessionType={session_type}&statuses={statuses}&dateCreatedFrom={date_from.isoformat()}&dateClosedTo={date_to.isoformat()}"
+        endpoint = f"/sessions{query_params}"
+        
+        data = {}
+
+        return self._make_request('GET', endpoint, data=data, with_session=True)
+
+    def query_upo_session_status(
+        self,
+        session_ref_num: str
+    ) -> dict:
+        """
+        Get session status in KSeF.
+
+        Args:
+            session_ref_num: Reference number of the session
+
+        Returns:
+            dict with session status
+        """
+        if not self.access_token:
+            raise ksefError.ksefError("No active session")
+
+        endpoint = f"/sessions/{session_ref_num}"
+        data = {}
+
+        return self._make_request('GET', endpoint, data=data, with_session=True)
+
+    def query_upo_session_invoices(
+        self,
+        session_ref_num: str,
+        page_size: int = 200
+    ) -> dict:
+        """
+        Get session invoices in KSeF.
+
+        Args:
+            session_ref_num: Reference number of the session
+            page_size: Results per page (max 1000)
+
+        Returns:
+            dict with session invoices
+        """
+        if not self.access_token:
+            raise ksefError.ksefError("No active session")
+        
+        query_params = f"?pageSize={min(page_size, 1000)}"
+        endpoint = f"/sessions/{session_ref_num}/invoices{query_params}"
+        data = {}
+
+        return self._make_request('GET', endpoint, data=data, with_session=True)
+
+    def get_upo_session_xml(self, ksef_session_number: str, ksef_session_status_number: str) -> bytes:
+        """
+        Download UPO session XML from KSeF.
+
+        Args:
+            ksef_session_number: KSeF session reference number
+            ksef_session_status_number: KSeF session status reference number
+
+        Returns:
+            UPO session XML as raw bytes
+        """
+        if not self.access_token:
+            raise ksefError.ksefError("No active session")
+        
+        url = f"{self.base_url}/sessions/{ksef_session_number}/upo/{ksef_session_status_number}"
+        headers = self._get_headers(with_session=True)
+        headers['Accept'] = 'application/octet-stream'
+
+        response = requests.get(url, headers=headers, timeout=self.timeout)
+
+        if response.status_code >= 400:
+            raise ksefError.ksefError(
+                message=f"Error downloading UPO session XML: {response.status_code}",
+                status_code=response.status_code
+            )
+
+        return response.content
+    
+    def get_upo_invoice_xml(self, ksef_session_number: str, ksef_number: str) -> bytes:
+        """
+        Download UPO invoice XML from KSeF.
+
+        Args:
+            ksef_session_number: KSeF session reference number
+            ksef_number: KSeF invoice number
+
+        Returns:
+            UPO invoice XML as raw bytes
+        """
+        if not self.access_token:
+            raise ksefError.ksefError("No active session")
+
+        url = f"{self.base_url}/sessions/{ksef_session_number}/invoices/ksef/{ksef_number}/upo"
+        headers = self._get_headers(with_session=True)
+        headers['Accept'] = 'application/octet-stream'
+
+        response = requests.get(url, headers=headers, timeout=self.timeout)
+
+        if response.status_code >= 400:
+            raise ksefError.ksefError(
+                message=f"Error downloading UPO invoice XML: {response.status_code}",
                 status_code=response.status_code
             )
 
