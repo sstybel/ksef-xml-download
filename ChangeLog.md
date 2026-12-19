@@ -12,6 +12,8 @@ Additionally, functionality has been implemented to retrieve shipping confirmati
 * **UPO** for each session sent to the **KSeF** system (**UPOSession**),
 * **UPO** for each invoice sent to the **KSeF** system (**UPOInvoice**).
 
+Additional metadata has been added to the state file (`ksef_state.json`).
+
 Furthermore, this update fixes minor bugs and improves the tool’s performance by optimizing the retrieval of incremental invoices from the **KSeF** system.
 
 ### [1.45]

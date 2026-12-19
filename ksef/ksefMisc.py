@@ -460,7 +460,11 @@ def ksef_InvoicesCheckState(state_dir = ".\\", xml_sub1_output_dir = ".\\", xml_
                         "ksefNumber": ksef_number, 
                         "SubjectType": subject_type, 
                         "Hash": invoice['invoiceHash'], 
-                        "IssueDate": invoice['issueDate'], 
+                        "IssueDate": invoice['issueDate'],
+                        "invoicingDate": invoice['invoicingDate'], 
+                        "acquisitionDate": invoice['acquisitionDate'],
+                        "permanentStorageDate": invoice['permanentStorageDate'],
+                        "invoicingMode": invoice['invoicingMode'],
                         "xmlFilePath": xmlfilepath
                     }
                     
